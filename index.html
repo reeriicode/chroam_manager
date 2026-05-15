@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ChromaDB Manager</title>
+  <!-- ⚠️ โหลดจาก /static/ ที่ FastAPI ดาวน์โหลดมาแล้ว ไม่ใช้ CDN -->
+  <script src="/static/tailwind.js"></script>
+  <script defer src="/static/alpine.min.js"></script>
+  <style>
+    body { font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; }
+    .thai, [lang="th"] { font-family: 'Tahoma', 'Sarabun', sans-serif; }
+    .mono { font-family: 'JetBrains Mono', 'Consolas', monospace; }
+    .modal[x-cloak] { display: none !important; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+
+<noscript>
+  <div style="padding:20px;background:#fee;color:#900;font-family:Tahoma;">
+    <h2>⚠️ ต้องเปิด JavaScript</h2>
+  </div>
+</noscript>
+
+<!-- ── error boot ── -->
+<div id="bootError" style="display:none;padding:20px;background:#fee;color:#900;font-family:Tahoma;max-width:800px;margin:40px auto;border-radius:8px;">
+  <h2 style="font-size:18px;margin-bottom:8px;">⚠️ Frontend assets โหลดไม่สำเร็จ</h2>
+  <p style="margin-bottom:8px;">ไฟล์ใน <code style="background:#fff;padding:2px 6px;">static/</code> ขาดหรือ FastAPI ดาวน์โหลดไม่ได้</p>
+  <p style="margin-bottom:8px;"><strong>วิธีแก้ — ดาวน์โหลดเองที่เครื่อง:</strong></p>
+  <pre style="background:#fff;padding:10px;border-radius:4px;font-size:12px;overflow-x:auto;">
+mkdir -p static
+
+# Alpine.js
+curl -L -o static/alpine.min.js \
+  https://cdnjs.cloudflare.com/ajax/libs/alpinejs/3.13.3/cdn.min.js
+
+# Tailwind
+curl -L -o static/tailwind.js https://cdn.tailwindcss.com
+
+# restart uvicorn
+</pre>
+  <p style="margin-top:8px;">หรือถ้าเครื่อง server ออกเน็ตได้ ลอง: <code>curl -I https://cdnjs.cloudflare.com</code></p>
+</div>
+
+<script>
+  window.addEventListener('load', () => {
+    setTimeout(() => {
+      if (typeof Alpine === 'undefined' || typeof tailwind === 'undefined') {
+        document.getElementById('bootError').style.display = 'block';
+        document.getElementById('mainApp').style.display = 'none';
+        console.error('Assets missing — Alpine:', typeof Alpine, 'Tailwind:', typeof tailwind);
+      } else {
+        console.log('✓ All assets loaded');
+      }
+    }, 2000);
+  });
+</script>
+
+<div id="mainApp" x-data="app()" x-init="init()">
+
+  <header class="bg-white border-b border-slate-200 shadow-sm sticky top-0 z-30">
+    <div class="px-6 py-3 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center text-white font-bold">C</div>
+        <div>
+          <h1 class="text-lg font-semibold">ChromaDB Manager</h1>
+          <p class="text-xs text-slate-500">
+            <span x-text="config.chroma_host || '—'"></span>:<span x-text="config.chroma_port || '—'"></span>
+            · <span x-text="config.ollama_model || '—'"></span>
+          </p>
+        </div>
+      </div>
+      <div class="flex items-center gap-3">
+        <div class="flex items-center gap-2 text-sm">
+          <span class="w-2 h-2 rounded-full" :class="health ? 'bg-emerald-500' : 'bg-red-500'"></span>
+          <span x-text="healthMsg" :class="health ? 'text-emerald-700' : 'text-red-700'"></span>
+        </div>
+        <button @click="loadCollections()" class="text-sm px-3 py-1.5 rounded-md hover:bg-slate-100 text-slate-600">🔄</button>
+      </div>
+    </div>
+  </header>
+
+  <div x-show="!health" class="bg-red-50 border-b border-red-200 px-6 py-3">
+    <div class="flex items-start gap-3 text-sm">
+      <span class="text-red-600 text-lg">⚠️</span>
+      <div class="flex-1">
+        <strong class="text-red-800">เชื่อมต่อ Backend ไม่ได้</strong>
+        <div class="text-red-700 mt-1" x-text="healthDetail"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="flex" style="height: calc(100vh - 64px);">
+    <aside class="w-72 bg-white border-r border-slate-200 flex flex-col">
+      <div class="p-4 border-b border-slate-100">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="text-sm font-semibold text-slate-700">Collections</h2>
+          <span class="text-xs text-slate-400" x-text="collections.length + ' total'"></span>
+        </div>
+        <button @click="showCreateColl = true" class="w-full text-sm px-3 py-2 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-medium border border-indigo-100">+ สร้าง Collection</button>
+      </div>
+      <div class="flex-1 overflow-y-auto p-2 space-y-1">
+        <template x-for="c in collections" :key="c.name">
+          <div :class="selectedName === c.name ? 'bg-indigo-50 border-indigo-200' : 'hover:bg-slate-50 border-transparent'" class="w-full p-3 rounded-md border transition-colors cursor-pointer flex items-center justify-between" @click="selectCollection(c.name)">
+            <div class="flex-1 min-w-0">
+              <div class="font-medium text-sm truncate" x-text="c.name"></div>
+              <div class="text-xs text-slate-500 mt-0.5" x-text="c.count.toLocaleString() + ' docs'"></div>
+            </div>
+            <button @click.stop="confirmDeleteCollection(c.name)" class="text-red-400 hover:text-red-600 text-xs ml-2">🗑</button>
+          </div>
+        </template>
+        <div x-show="collections.length === 0" class="text-center text-slate-400 text-sm py-8">ไม่มี collection</div>
+      </div>
+    </aside>
+
+    <main class="flex-1 overflow-y-auto">
+      <div x-show="!selected" class="flex items-center justify-center h-full text-slate-400">
+        <div class="text-center">
+          <div class="text-6xl mb-3">📦</div>
+          <p class="text-lg">เลือก collection ทางซ้ายเพื่อเริ่ม</p>
+        </div>
+      </div>
+
+      <div x-show="selected" class="p-6">
+        <div class="flex items-start justify-between mb-6">
+          <div>
+            <h2 class="text-2xl font-bold" x-text="selected?.name"></h2>
+            <div class="flex items-center gap-4 mt-1 text-sm text-slate-500">
+              <span>📊 <strong class="text-slate-700" x-text="(selected?.count || 0).toLocaleString()"></strong> documents</span>
+              <span class="mono text-xs" x-text="selected?.id"></span>
+            </div>
+          </div>
+          <button @click="showAddDoc = true" class="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium shadow-sm">+ เพิ่ม Document</button>
+        </div>
+
+        <div class="flex gap-1 border-b border-slate-200 mb-6">
+          <template x-for="t in ['documents', 'search', 'stats']" :key="t">
+            <button @click="tab = t; t === 'documents' && loadDocs(); t === 'stats' && loadStats()" :class="tab === t ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-600 hover:text-slate-900'" class="px-4 py-2 text-sm font-medium border-b-2 -mb-px">
+              <span x-text="t === 'documents' ? '📄 Documents' : t === 'search' ? '🔍 Search' : '📊 Stats'"></span>
+            </button>
+          </template>
+        </div>
+
+        <div x-show="tab === 'documents'">
+          <div class="flex items-center justify-between mb-4">
+            <div class="text-sm text-slate-600" x-text="'แสดง ' + (docs.length ? offset + 1 : 0) + '–' + (offset + docs.length) + ' จาก ' + total"></div>
+            <div class="flex items-center gap-2">
+              <button @click="prevPage()" :disabled="offset === 0" class="px-3 py-1.5 text-sm rounded-md border border-slate-200 hover:bg-slate-50 disabled:opacity-40">← Prev</button>
+              <span class="text-sm px-2 text-slate-600" x-text="`Page ${Math.floor(offset/limit)+1} / ${Math.max(1, Math.ceil(total/limit))}`"></span>
+              <button @click="nextPage()" :disabled="offset + limit >= total" class="px-3 py-1.5 text-sm rounded-md border border-slate-200 hover:bg-slate-50 disabled:opacity-40">Next →</button>
+              <select x-model.number="limit" @change="offset=0; loadDocs()" class="ml-2 text-sm border border-slate-200 rounded-md px-2 py-1.5">
+                <option value="10">10</option><option value="20">20</option><option value="50">50</option><option value="100">100</option>
+              </select>
+            </div>
+          </div>
+          <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
+            <table class="w-full">
+              <thead class="bg-slate-50 border-b border-slate-200">
+                <tr class="text-left text-xs font-medium text-slate-600 uppercase tracking-wider">
+                  <th class="px-4 py-3">ID</th>
+                  <th class="px-4 py-3">Document</th>
+                  <th class="px-4 py-3">Metadata</th>
+                  <th class="px-4 py-3 w-24"></th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                <template x-for="(id, i) in docs" :key="id">
+                  <tr class="hover:bg-slate-50">
+                    <td class="px-4 py-3 mono text-xs text-slate-700 align-top" x-text="id"></td>
+                    <td class="px-4 py-3 text-sm align-top thai"><div class="max-w-md" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;" x-text="documents[i]"></div></td>
+                    <td class="px-4 py-3 text-xs align-top">
+                      <template x-for="(v, k) in metadatas[i]" :key="k">
+                        <span class="inline-block bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded mr-1 mb-1 mono"><span x-text="k"></span>: <span x-text="String(v).slice(0, 30)"></span></span>
+                      </template>
+                    </td>
+                    <td class="px-4 py-3 text-right align-top">
+                      <button @click="viewDoc(id)" class="text-indigo-600 hover:text-indigo-800 text-sm mr-2">View</button>
+                      <button @click="confirmDeleteDoc(id)" class="text-red-500 hover:text-red-700 text-sm">Del</button>
+                    </td>
+                  </tr>
+                </template>
+                <tr x-show="docs.length === 0 && !loading"><td colspan="4" class="px-4 py-12 text-center text-slate-400 text-sm">ไม่มีเอกสาร</td></tr>
+                <tr x-show="loading"><td colspan="4" class="px-4 py-12 text-center text-slate-400 text-sm">กำลังโหลด...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div x-show="tab === 'search'">
+          <div class="bg-white rounded-lg border border-slate-200 p-4 mb-4">
+            <label class="block text-sm font-medium text-slate-700 mb-2">Query</label>
+            <div class="flex gap-2">
+              <input type="text" x-model="searchQuery" @keyup.enter="doSearch()" placeholder="พิมพ์ข้อความเพื่อค้นหา..." class="flex-1 px-3 py-2 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500 thai">
+              <div class="flex items-center gap-1">
+                <label class="text-xs text-slate-500">n=</label>
+                <input type="number" x-model.number="nResults" min="1" max="50" class="w-16 px-2 py-2 border border-slate-200 rounded-md text-sm">
+              </div>
+              <button @click="doSearch()" :disabled="!searchQuery || searching" class="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium disabled:opacity-50">
+                <span x-show="!searching">ค้นหา</span><span x-show="searching">กำลังค้น...</span>
+              </button>
+            </div>
+            <div class="mt-3">
+              <label class="block text-xs text-slate-500 mb-1">Metadata filter (JSON, optional)</label>
+              <input type="text" x-model="searchWhere" placeholder='{"language": "th"}' class="w-full px-3 py-1.5 border border-slate-200 rounded-md text-xs mono">
+            </div>
+          </div>
+          <div x-show="searchResults.length > 0" class="space-y-3">
+            <template x-for="(r, i) in searchResults" :key="r.id">
+              <div class="bg-white rounded-lg border border-slate-200 p-4 hover:border-indigo-300 cursor-pointer" @click="viewDoc(r.id)">
+                <div class="flex items-start justify-between mb-2">
+                  <div class="flex items-center gap-2">
+                    <span class="mono text-xs text-slate-500" x-text="r.id"></span>
+                    <span class="text-xs px-2 py-0.5 rounded-full" :class="r.distance < 0.3 ? 'bg-emerald-100 text-emerald-700' : r.distance < 0.6 ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'" x-text="'dist: ' + r.distance.toFixed(4)"></span>
+                  </div>
+                  <span class="text-xs text-slate-400" x-text="'#' + (i+1)"></span>
+                </div>
+                <div class="text-sm thai mb-2" style="display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;" x-text="r.document"></div>
+                <div class="flex flex-wrap gap-1">
+                  <template x-for="(v, k) in r.metadata" :key="k">
+                    <span class="text-xs bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded mono"><span x-text="k"></span>=<span x-text="String(v).slice(0, 40)"></span></span>
+                  </template>
+                </div>
+              </div>
+            </template>
+          </div>
+          <div x-show="searchResults.length === 0 && hasSearched && !searching" class="text-center text-slate-400 py-12">ไม่พบผลลัพธ์</div>
+        </div>
+
+        <div x-show="tab === 'stats'">
+          <div x-show="stats" class="space-y-4">
+            <div class="grid grid-cols-3 gap-4">
+              <div class="bg-white rounded-lg border border-slate-200 p-4">
+                <div class="text-xs text-slate-500 uppercase tracking-wider mb-1">Total Documents</div>
+                <div class="text-3xl font-bold text-slate-900" x-text="(stats?.count || 0).toLocaleString()"></div>
+              </div>
+              <div class="bg-white rounded-lg border border-slate-200 p-4">
+                <div class="text-xs text-slate-500 uppercase tracking-wider mb-1">Metadata Keys</div>
+                <div class="text-3xl font-bold text-slate-900" x-text="(stats?.metadata_keys?.length || 0)"></div>
+              </div>
+              <div class="bg-white rounded-lg border border-slate-200 p-4">
+                <div class="text-xs text-slate-500 uppercase tracking-wider mb-1">Embedding Model</div>
+                <div class="text-lg font-medium text-slate-900 mt-2" x-text="config.ollama_model || '—'"></div>
+              </div>
+            </div>
+            <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
+              <div class="px-4 py-3 border-b border-slate-200 bg-slate-50">
+                <h3 class="text-sm font-semibold text-slate-700">Metadata Keys Coverage</h3>
+              </div>
+              <table class="w-full">
+                <thead class="bg-slate-50 border-b border-slate-200">
+                  <tr class="text-left text-xs font-medium text-slate-600 uppercase tracking-wider">
+                    <th class="px-4 py-2">Key</th>
+                    <th class="px-4 py-2 text-right">Coverage</th>
+                    <th class="px-4 py-2 text-right w-24">%</th>
+                    <th class="px-4 py-2 w-1/3">Bar</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  <template x-for="k in stats?.metadata_keys || []" :key="k.key">
+                    <tr>
+                      <td class="px-4 py-2 mono text-sm" x-text="k.key"></td>
+                      <td class="px-4 py-2 text-right text-sm" x-text="k.coverage.toLocaleString()"></td>
+                      <td class="px-4 py-2 text-right text-sm text-slate-600" x-text="k.percentage.toFixed(1) + '%'"></td>
+                      <td class="px-4 py-2"><div class="w-full bg-slate-100 rounded-full h-2"><div class="bg-indigo-500 h-2 rounded-full" :style="`width: ${k.percentage}%`"></div></div></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- ── Modals ── -->
+  <div x-show="showAddDoc" x-cloak class="modal fixed inset-0 bg-black bg-opacity-40 z-50 flex items-center justify-center p-4" style="display:none;">
+    <div class="bg-white rounded-lg w-full max-w-2xl overflow-y-auto shadow-xl" style="max-height: 90vh;" @click.outside="showAddDoc = false">
+      <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+        <h3 class="text-lg font-semibold">เพิ่ม Document</h3>
+        <button @click="showAddDoc = false" class="text-slate-400 hover:text-slate-700">✕</button>
+      </div>
+      <div class="p-5 space-y-4">
+        <div>
+          <label class="block text-sm font-medium text-slate-700 mb-1">ID <span class="text-slate-400 text-xs">(ว่าง = สุ่ม)</span></label>
+          <input type="text" x-model="newDoc.id" placeholder="doc_xxx" class="w-full px-3 py-2 border border-slate-200 rounded-md text-sm mono">
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-slate-700 mb-1">Document Text *</label>
+          <textarea x-model="newDoc.document" rows="6" placeholder="พิมพ์เนื้อหาเอกสาร..." class="w-full px-3 py-2 border border-slate-200 rounded-md text-sm thai focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
+        </div>
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label class="block text-sm font-medium text-slate-700">Metadata</label>
+            <button @click="newDoc.metadata.push({k:'', v:''})" class="text-xs text-indigo-600 hover:text-indigo-800">+ เพิ่ม field</button>
+          </div>
+          <div class="space-y-2">
+            <template x-for="(m, idx) in newDoc.metadata" :key="idx">
+              <div class="flex gap-2">
+                <input type="text" x-model="m.k" placeholder="key" class="w-1/3 px-2 py-1.5 border border-slate-200 rounded-md text-sm mono">
+                <input type="text" x-model="m.v" placeholder="value" class="flex-1 px-2 py-1.5 border border-slate-200 rounded-md text-sm">
+                <button @click="newDoc.metadata.splice(idx, 1)" class="text-red-500 hover:text-red-700 px-2">✕</button>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+      <div class="px-5 py-4 border-t border-slate-200 flex justify-end gap-2 bg-slate-50">
+        <button @click="showAddDoc = false" class="px-4 py-2 text-sm rounded-md border border-slate-200 hover:bg-white">ยกเลิก</button>
+        <button @click="submitAddDoc()" :disabled="!newDoc.document || addingDoc" class="px-4 py-2 text-sm rounded-md bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50">
+          <span x-show="!addingDoc">บันทึก</span><span x-show="addingDoc">กำลังบันทึก (embedding)...</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div x-show="viewingDoc" x-cloak class="modal fixed inset-0 bg-black bg-opacity-40 z-50 flex items-center justify-center p-4" style="display:none;">
+    <div class="bg-white rounded-lg w-full max-w-3xl overflow-y-auto shadow-xl" style="max-height: 90vh;" @click.outside="viewingDoc = null">
+      <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+        <div>
+          <h3 class="text-lg font-semibold">Document</h3>
+          <p class="text-xs mono text-slate-500" x-text="viewingDoc?.id"></p>
+        </div>
+        <button @click="viewingDoc = null" class="text-slate-400 hover:text-slate-700">✕</button>
+      </div>
+      <div class="p-5 space-y-4">
+        <div><h4 class="text-sm font-semibold text-slate-700 mb-2">Content</h4>
+          <div class="bg-slate-50 rounded-md p-3 text-sm thai whitespace-pre-wrap" x-text="viewingDoc?.document"></div></div>
+        <div><h4 class="text-sm font-semibold text-slate-700 mb-2">Metadata</h4>
+          <pre class="bg-slate-50 rounded-md p-3 text-xs mono overflow-x-auto" x-text="JSON.stringify(viewingDoc?.metadata, null, 2)"></pre></div>
+        <div><h4 class="text-sm font-semibold text-slate-700 mb-2">Embedding <span class="text-xs text-slate-500" x-text="'(' + viewingDoc?.embedding_dim + '-dim)'"></span></h4>
+          <div class="bg-slate-50 rounded-md p-3 text-xs mono text-purple-700" x-text="'[' + (viewingDoc?.embedding_preview || []).map(v => v.toFixed(4)).join(', ') + ', ...]'"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div x-show="showCreateColl" x-cloak class="modal fixed inset-0 bg-black bg-opacity-40 z-50 flex items-center justify-center p-4" style="display:none;">
+    <div class="bg-white rounded-lg w-full max-w-md shadow-xl" @click.outside="showCreateColl = false">
+      <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+        <h3 class="text-lg font-semibold">สร้าง Collection ใหม่</h3>
+        <button @click="showCreateColl = false" class="text-slate-400 hover:text-slate-700">✕</button>
+      </div>
+      <div class="p-5 space-y-3">
+        <div>
+          <label class="block text-sm font-medium text-slate-700 mb-1">ชื่อ Collection *</label>
+          <input type="text" x-model="newColl.name" placeholder="my-collection" class="w-full px-3 py-2 border border-slate-200 rounded-md text-sm mono">
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-slate-700 mb-1">Description (optional)</label>
+          <input type="text" x-model="newColl.desc" placeholder="คำอธิบาย" class="w-full px-3 py-2 border border-slate-200 rounded-md text-sm thai">
+        </div>
+      </div>
+      <div class="px-5 py-4 border-t border-slate-200 flex justify-end gap-2 bg-slate-50">
+        <button @click="showCreateColl = false" class="px-4 py-2 text-sm rounded-md border border-slate-200 hover:bg-white">ยกเลิก</button>
+        <button @click="submitCreateColl()" :disabled="!newColl.name" class="px-4 py-2 text-sm rounded-md bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50">สร้าง</button>
+      </div>
+    </div>
+  </div>
+
+  <div x-show="toast" class="fixed bottom-6 right-6 z-50">
+    <div class="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-lg text-sm" x-text="toast"></div>
+  </div>
+
+</div>
+
+<script>
+function app() {
+  return {
+    health: false, healthMsg: 'กำลังเชื่อมต่อ...', healthDetail: '',
+    config: {}, collections: [],
+    selected: null, selectedName: null,
+    tab: 'documents', loading: false, toast: '',
+    docs: [], documents: [], metadatas: [],
+    total: 0, offset: 0, limit: 20,
+    searchQuery: '', searchWhere: '', nResults: 5,
+    searchResults: [], searching: false, hasSearched: false,
+    stats: null,
+    showAddDoc: false, showCreateColl: false, viewingDoc: null, addingDoc: false,
+    newDoc: { id: '', document: '', metadata: [] },
+    newColl: { name: '', desc: '' },
+
+    async init() {
+      console.log('App initializing...');
+      await this.checkHealth();
+      await this.loadConfig();
+      await this.loadCollections();
+      console.log('App ready');
+    },
+
+    async checkHealth() {
+      try {
+        const r = await fetch('/api/health');
+        if (r.ok) { this.health = true; this.healthMsg = 'Connected'; this.healthDetail = ''; }
+        else { this.health = false; this.healthMsg = 'Error'; this.healthDetail = `HTTP ${r.status}`; }
+      } catch (e) {
+        this.health = false; this.healthMsg = 'Disconnected'; this.healthDetail = e.message;
+      }
+    },
+
+    async loadConfig() {
+      try { this.config = await (await fetch('/api/config')).json(); } catch {}
+    },
+
+    async loadCollections() {
+      try { this.collections = await (await fetch('/api/collections')).json(); }
+      catch (e) { this.showToast('โหลด collections ไม่ได้: ' + e.message); }
+    },
+
+    async selectCollection(name) {
+      this.selectedName = name;
+      this.selected = this.collections.find(c => c.name === name);
+      this.offset = 0; this.tab = 'documents';
+      this.searchResults = []; this.hasSearched = false; this.stats = null;
+      await this.loadDocs();
+    },
+
+    async loadDocs() {
+      if (!this.selectedName) return;
+      this.loading = true;
+      try {
+        const r = await fetch(`/api/collections/${this.selectedName}/documents?offset=${this.offset}&limit=${this.limit}`);
+        const d = await r.json();
+        this.docs = d.ids || []; this.documents = d.documents || [];
+        this.metadatas = d.metadatas || []; this.total = d.total || 0;
+      } catch (e) { this.showToast('โหลด docs ไม่ได้: ' + e.message); }
+      this.loading = false;
+    },
+
+    prevPage() { if (this.offset >= this.limit) { this.offset -= this.limit; this.loadDocs(); } },
+    nextPage() { if (this.offset + this.limit < this.total) { this.offset += this.limit; this.loadDocs(); } },
+
+    async viewDoc(id) {
+      try {
+        const r = await fetch(`/api/collections/${this.selectedName}/documents/${encodeURIComponent(id)}`);
+        this.viewingDoc = await r.json();
+      } catch (e) { this.showToast('ดู doc ไม่ได้: ' + e.message); }
+    },
+
+    async confirmDeleteDoc(id) {
+      if (!confirm(`ลบ document "${id}"?`)) return;
+      try {
+        await fetch(`/api/collections/${this.selectedName}/documents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        this.showToast('ลบสำเร็จ');
+        await this.loadCollections();
+        this.selected = this.collections.find(c => c.name === this.selectedName);
+        await this.loadDocs();
+      } catch (e) { this.showToast('ลบไม่สำเร็จ: ' + e.message); }
+    },
+
+    async submitAddDoc() {
+      const meta = {};
+      this.newDoc.metadata.forEach(m => { if (m.k) meta[m.k] = m.v; });
+      this.addingDoc = true;
+      try {
+        const r = await fetch(`/api/collections/${this.selectedName}/documents`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: this.newDoc.id || null, document: this.newDoc.document,
+                                 metadata: Object.keys(meta).length ? meta : null }),
+        });
+        if (!r.ok) throw new Error((await r.json()).detail);
+        this.showToast('บันทึกสำเร็จ');
+        this.showAddDoc = false;
+        this.newDoc = { id: '', document: '', metadata: [] };
+        await this.loadCollections();
+        this.selected = this.collections.find(c => c.name === this.selectedName);
+        await this.loadDocs();
+      } catch (e) { this.showToast('บันทึกไม่สำเร็จ: ' + e.message); }
+      this.addingDoc = false;
+    },
+
+    async doSearch() {
+      if (!this.searchQuery) return;
+      this.searching = true; this.hasSearched = true;
+      try {
+        let where = null;
+        if (this.searchWhere.trim()) {
+          try { where = JSON.parse(this.searchWhere); }
+          catch { this.showToast('Metadata filter JSON ผิดรูป'); this.searching = false; return; }
+        }
+        const r = await fetch(`/api/collections/${this.selectedName}/search`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: this.searchQuery, n_results: this.nResults, where }),
+        });
+        if (!r.ok) throw new Error((await r.json()).detail);
+        const d = await r.json();
+        this.searchResults = d.ids.map((id, i) => ({
+          id, document: d.documents[i], metadata: d.metadatas[i] || {}, distance: d.distances[i],
+        }));
+      } catch (e) { this.showToast('ค้นหาไม่สำเร็จ: ' + e.message); }
+      this.searching = false;
+    },
+
+    async loadStats() {
+      if (!this.selectedName) return;
+      try { this.stats = await (await fetch(`/api/collections/${this.selectedName}/stats`)).json(); }
+      catch (e) { this.showToast('โหลด stats ไม่ได้: ' + e.message); }
+    },
+
+    async submitCreateColl() {
+      try {
+        const body = { name: this.newColl.name };
+        if (this.newColl.desc) body.metadata = { description: this.newColl.desc };
+        const r = await fetch('/api/collections', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!r.ok) throw new Error((await r.json()).detail);
+        this.showToast('สร้าง collection สำเร็จ');
+        this.showCreateColl = false;
+        this.newColl = { name: '', desc: '' };
+        await this.loadCollections();
+      } catch (e) { this.showToast('สร้างไม่สำเร็จ: ' + e.message); }
+    },
+
+    async confirmDeleteCollection(name) {
+      if (!confirm(`ลบ collection "${name}" ทั้งหมด? ไม่สามารถกู้คืนได้!`)) return;
+      try {
+        await fetch(`/api/collections/${name}`, { method: 'DELETE' });
+        this.showToast('ลบ collection สำเร็จ');
+        if (this.selectedName === name) { this.selected = null; this.selectedName = null; }
+        await this.loadCollections();
+      } catch (e) { this.showToast('ลบไม่สำเร็จ: ' + e.message); }
+    },
+
+    showToast(msg) {
+      this.toast = msg;
+      setTimeout(() => { this.toast = ''; }, 3000);
+    },
+  };
+}
+</script>
+
+</body>
+</html>
